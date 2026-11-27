@@ -78,6 +78,12 @@ canvas{touch-action:none}
 #knob{position:absolute;left:33px;top:33px;width:44px;height:44px;border-radius:50%;background:#ffffffcc}
 #tb{position:fixed;right:16px;bottom:20px;z-index:5;display:grid;grid-template-columns:repeat(2,64px);gap:10px}#tb button{width:64px;height:64px;border-radius:50%;padding:0;font-size:22px;touch-action:none}
 body.touch #help{display:none}body.touch #mini{transform:scale(.7);transform-origin:left bottom}
+
+#chat{position:fixed;right:14px;bottom:14px;z-index:4;width:min(300px,80vw);display:none}
+#chatLog{max-height:170px;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;gap:2px;font-size:13px;font-weight:700;text-shadow:0 2px 3px #000;margin-bottom:6px;pointer-events:none}
+#chatLog div{background:#0b1020aa;padding:3px 8px;border-radius:8px;word-break:break-word}.adm{color:#ffd600}
+#chatIn{width:100%;padding:8px 12px;font-size:13px;background:#0b1020cc;color:#fff;border:1px solid #ffffff44;box-shadow:none;border-radius:10px}
+body.touch #chat{bottom:180px}
 </style></head><body>
 
 <div class="ov" id="menu">
@@ -129,6 +135,7 @@ body.touch #help{display:none}body.touch #mini{transform:scale(.7);transform-ori
   </div>
 </div>
 
+<div id="chat"><div id="chatLog"></div><input id="chatIn" maxlength="120" placeholder="Enter para falar"></div>
 <div id="alarm"></div><div id="evBar"></div>
 <div id="shop"><div class="sh"><b>🛠️ LOJA DA BASE</b><button id="shopX">✕</button></div><div id="shopList"></div></div>
 <div id="tp"><div id="joy"><i id="knob"></i></div><div id="tb"><button data-k="e">E</button><button data-k="q">Q</button><button data-a="hit">🏏</button><button data-a="lock">🔒</button><button data-a="shop">🛠️</button></div></div>
@@ -420,7 +427,7 @@ for(let s=0;s<8;s++){
 }
 
 // ESTADO E REDE
-const me={x:0,z:0,r:0,id:null,slot:0,money:250,ck:-1,st:0,bootT:0};
+const me={x:0,z:0,r:0,id:null,slot:0,money:250,ck:-1,st:0,bootT:0,y:0,fly:false};
 let myName='',shake=0,ws,joined=false,authed=false,S2=null,tick=0,yaw=0,keys={},dx0=null,mv=0,lastSend=0,last=performance.now();
 let holdTime=0,activeTarget=null;
 const items=new Map(),walk=new Map(),placed=new Map(),pl=new Map();
@@ -487,6 +494,18 @@ function onMe(m){
     b.onpointerup=b.onpointercancel=()=>{if(b.dataset.k)keys[b.dataset.k]=0};
   });
 })();
+function addChat(m){
+  const log=$('chatLog'),d=document.createElement('div'),n=document.createElement('b');
+  n.textContent=(m.a?'👑 ':'')+m.n+': ';if(m.a)n.className='adm';else n.style.color=SC[m.s]||'#fff';
+  d.appendChild(n);d.appendChild(document.createTextNode(m.m));log.appendChild(d);
+  while(log.children.length>8)log.firstChild.remove();setTimeout(()=>d.remove(),20000);
+}
+$('chatIn').onfocus=()=>{for(const k in keys)keys[k]=0};
+$('chatIn').onkeydown=e=>{
+  if(e.key==='Enter'){const v=e.target.value.trim();if(v)tx({t:'chat',m:v});e.target.value='';e.target.blur()}
+  else if(e.key==='Escape')e.target.blur();
+  e.stopPropagation();
+};
 function floaty(t,c){const d=document.createElement('div');d.className='fl';d.textContent=t;d.style.color=c;document.body.appendChild(d);setTimeout(()=>d.remove(),1400)}
 function startSwing(e){
   const n=performance.now();if(n-(e.swAt||0)<600)return;e.swAt=n;e.swT=.35;sfx.hit();
@@ -548,9 +567,9 @@ function onState(s){
       setLab(e.lb,MN[k/100|0]+L[k][0],RN[rar]+' +$'+Math.round(RG[rar]*MUv[k/100|0]*(b[6]||1))+'/s',RC[rar]);
     });
   });
-  s.P.forEach(([id,nm,sl,x,z,r,mon,ck,st,sw])=>{
+  s.P.forEach(([id,nm,sl,x,z,r,mon,ck,st,sw,y])=>{
     const e=ent(pl,id,sl,{h:1,s:'#f1c9a5',hr:'#222',st:'s',sh:SC[sl],pn:'#263238'},1);
-    e.seen=tick;e.tx=x;e.tz=z;e.tr=r;e.sw=sw;e.st=st;
+    e.seen=tick;e.tx=x;e.tz=z;e.tr=r;e.sw=sw;e.st=st;e.ty=y||0;
     setLab(e.lb,nm,st?'💫 ATORDOADO':ck>=0?'🎒 '+L[ck][0]:'Jogador',SC[sl]);
     if(!e.bat){
       const armR=e.char.userData.parts.armR;
@@ -704,13 +723,14 @@ const blocked=(x,z)=>{
 function move(dt){
   if(me.st)return;
   const k=n=>keys[n]?1:0,f=k('w')+k('arrowup')-k('s')-k('arrowdown'),r=k('d')+k('arrowright')-k('a')-k('arrowleft');
+  if(me.fly)me.y=clamp(me.y+((keys.shift?1:0)-(keys.c?1:0))*18*dt,0,60);else me.y=0;
   if(!f&&!r)return;
   const fx=-Math.sin(yaw),fz=-Math.cos(yaw);
   let dx=fx*f-fz*r,dz=fz*f+fx*r;
-  const l=Math.hypot(dx,dz),v=(me.ck>=0?8.5:12.5)*(Date.now()<me.bootT?1.5:1)*dt;
+  const l=Math.hypot(dx,dz),v=(me.ck>=0?8.5:12.5)*(Date.now()<me.bootT?1.5:1)*(me.fly?2:1)*dt;
   dx/=l;dz/=l;
   const nx=clamp(me.x+dx*v,-48,48),nz=clamp(me.z+dz*v,-42,42),ins=blocked(me.x,me.z);
-  if(ins||!blocked(nx,nz)){me.x=nx;me.z=nz}
+  if(me.fly||ins||!blocked(nx,nz)){me.x=nx;me.z=nz}
   else if(!blocked(nx,me.z))me.x=nx;
   else if(!blocked(me.x,nz))me.z=nz;
   me.r=Math.atan2(dx,dz);
@@ -754,7 +774,7 @@ function loop(t){
   const dt=Math.min(.05,(t-last)/1000),tSec=t/1000;last=t;
   if(joined&&S2){
     move(dt);updateInteraction(dt);
-    if(t-lastSend>66){lastSend=t;tx({t:'pos',x:me.x,z:me.z,r:me.r})}
+    if(t-lastSend>66){lastSend=t;tx({t:'pos',x:me.x,z:me.z,r:me.r,y:me.y})}
   }
   bt.offset.x-=dt*.55;
   clouds.forEach(c=>{c.position.x+=dt*c.userData.v;if(c.position.x>130)c.position.x=-130});
@@ -769,16 +789,16 @@ function loop(t){
   for(const m of[items,walk,placed,pl]){
     for(const e of m.values()){
       const g=e.g,k=Math.min(1,dt*11);
-      const baseY=m===items?.36:(m===placed?.42:.18);
-      if(e.fresh){g.position.set(e.tx,baseY,e.tz);e.fresh=0}
+      const baseY=m===items?.36:(m===placed?.42:.18),by=baseY+(m===pl?(e===pl.get(me.id)?me.y:(e.ty||0)):0);
+      if(e.fresh){g.position.set(e.tx,by,e.tz);e.fresh=0}
       let spd=0;
       if(m===pl&&e===pl.get(me.id)){
         spd=Math.hypot(me.x-g.position.x,me.z-g.position.z)/Math.max(dt,.001);
-        g.position.set(me.x,baseY,me.z);g.rotation.y=me.r;
+        g.position.set(me.x,by,me.z);g.rotation.y=me.r;
       }else{
         const dx=e.tx-g.position.x,dz=e.tz-g.position.z;
         spd=Math.hypot(dx*k,dz*k)/Math.max(dt,.001);
-        g.position.x+=dx*k;g.position.z+=dz*k;g.position.y=baseY;
+        g.position.x+=dx*k;g.position.z+=dz*k;g.position.y+=(by-g.position.y)*k;
         if(m===pl)g.rotation.y=e.tr;
         else if(m===items)g.rotation.y=Math.PI/2;
         else if(m!==placed&&Math.hypot(dx,dz)>.02)g.rotation.y=Math.atan2(dx,dz);
@@ -793,9 +813,9 @@ function loop(t){
   }
 
   if(joined){
-    cam.position.set(me.x+Math.sin(yaw)*14.5,10.5,me.z+Math.cos(yaw)*14.5);
+    cam.position.set(me.x+Math.sin(yaw)*14.5,10.5+me.y,me.z+Math.cos(yaw)*14.5);
     if(shake>0){cam.position.x+=(Math.random()-.5)*shake;cam.position.y+=(Math.random()-.5)*shake;shake=Math.max(0,shake-dt*2.5)}
-    cam.lookAt(me.x,1.6,me.z);
+    cam.lookAt(me.x,1.6+me.y,me.z);
   }else{
     cam.position.set(Math.sin(t/5500)*66,27,Math.cos(t/5500)*66);
     cam.lookAt(0,1,0);
@@ -834,8 +854,8 @@ function connectWS(){
       me.id=m.id;me.slot=m.slot;me.x=m.x;me.z=m.z;joined=true;
       $('menu').style.display='none';
       $('topHud').style.display='flex';
-      $('moneyBar').style.display='flex';$('mini').style.display='block';if(TOUCH)$('tp').style.display='block';
-    }else if(m.t==='s')onState(m);else if(m.t==='me')onMe(m);
+      $('moneyBar').style.display='flex';$('mini').style.display='block';if(TOUCH)$('tp').style.display='block';$('chat').style.display='block';
+    }else if(m.t==='s')onState(m);else if(m.t==='me')onMe(m);else if(m.t==='chat')addChat(m);else if(m.t==='fly'){me.fly=m.on;if(!m.on)me.y=0}else if(m.t==='tp'){me.x=m.x;me.z=m.z}
     else if(m.t==='msg')toast(m.m);
   };
 }
@@ -845,7 +865,9 @@ $('btnLogin').onclick=()=>tx({t:'auth',mode:'login',name:$('nick').value,pass:$(
 $('btnReg').onclick=()=>tx({t:'auth',mode:'register',name:$('nick').value,pass:$('pass').value});
 
 addEventListener('keydown',e=>{
+  if(document.activeElement&&document.activeElement.tagName==='INPUT')return;
   const k=e.key.toLowerCase();initAudio();
+  if(k==='enter'&&joined){e.preventDefault();$('chatIn').focus();return}
   if(k===' '||k.startsWith('arrow'))e.preventDefault();
   keys[k]=1;
   if(!joined||!S2||e.repeat)return;
