@@ -867,6 +867,7 @@ $('btnReg').onclick=()=>tx({t:'auth',mode:'register',name:$('nick').value,pass:$
 addEventListener('keydown',e=>{
   if(document.activeElement&&document.activeElement.tagName==='INPUT')return;
   const k=e.key.toLowerCase();initAudio();
+  if(e.metaKey){clearKeys();return}
   if(k==='enter'&&joined){e.preventDefault();$('chatIn').focus();return}
   if(k===' '||k.startsWith('arrow'))e.preventDefault();
   keys[k]=1;
@@ -876,6 +877,10 @@ addEventListener('keydown',e=>{
   if(k==='r')tx({t:'lock'});
 });
 addEventListener('keyup',e=>keys[e.key.toLowerCase()]=0);
+// anti-"personagem andando sozinho": solta todas as teclas se a janela perder o foco
+const clearKeys=()=>{for(const k in keys)keys[k]=0;dx0=null};
+addEventListener('blur',clearKeys);addEventListener('contextmenu',clearKeys);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)clearKeys()});
 ren.domElement.onpointerdown=e=>{dx0=e.clientX;mv=0};
 addEventListener('pointermove',e=>{if(dx0!==null){yaw-=(e.clientX-dx0)*.005;mv+=Math.abs(e.clientX-dx0);dx0=e.clientX}});
 addEventListener('pointerup',()=>{if(dx0!==null&&mv<5&&joined){tx({t:'hit'});swingMe()}dx0=null});
