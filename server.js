@@ -88,9 +88,10 @@ const rand = (rm) => {
   const roll = () => { let t = Math.random() * 100, r = 0; for (; r < 5 && t > R[r].w; r++) t -= R[r].w; return r; };
   let r = roll();
   if (now < rm.luckUntil) r = Math.max(r, roll(), roll());
-  if (rm.ev && now < rm.ev.until && Math.random() < 0.5) r = Math.max(r, rm.ev.minR);
+  if (rm.ev && now < rm.ev.until && Math.random() < (rm.ev.abuse ? 1 : 0.5)) r = Math.max(r, rm.ev.minR);
   const c = S.map((s, i) => [s[0], i]).filter(a => a[0] === r);
-  const q = Math.random() * 100, mu = q < 1 ? 3 : q < 4 ? 2 : q < 14 ? 1 : 0;
+  const q = Math.random() * 100; let mu = q < 1 ? 3 : q < 4 ? 2 : q < 14 ? 1 : 0;
+  if (rm.ev && rm.ev.abuse && now < rm.ev.until && mu === 0) mu = 1 + (Math.random() * 3 | 0);
   return c[Math.random() * c.length | 0][1] + 100 * mu;
 };
 const byslot = (rm, s) => [...rm.P.values()].find(w => w.p.slot === s);
@@ -122,6 +123,73 @@ function getLeaderboard() {
     .slice(0, 10);
 }
 
+// ===== CHAT E ADMIN =====
+// Defina no Render: ADMIN_NICKS=seunick  (vários separados por vírgula)
+const ADMINS = new Set((process.env.ADMIN_NICKS || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean));
+const isAdmin = p => !!p && ADMINS.has(p.userKey);
+const norm = x => String(x).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, '');
+const sys = (ws, t) => send(ws, { t: 'chat', n: 'SISTEMA', s: 0, a: 1, m: t });
+const toRoom = (rm, o) => { const j = JSON.stringify(o); for (const w of rm.P.values()) if (w.readyState === 1) w.send(j); };
+function chat(ws, text) {
+  const p = ws.p; if (!p) return;
+  text = String(text || '').trim().slice(0, 120); if (!text) return;
+  const now = Date.now(); if (now - (p.chatAt || 0) < 700) return; p.chatAt = now;
+  if (text[0] === '/') return admin(ws, text);
+  toRoom(p.rm, { t: 'chat', n: p.name, s: p.slot, a: isAdmin(p) ? 1 : 0, m: text });
+}
+function admin(ws, text) {
+  const p = ws.p, rm = p.rm, now = Date.now();
+  if (!isAdmin(p)) return sys(ws, 'Você não tem permissão de admin!');
+  const parts = text.slice(1).trim().split(/\s+/), c = norm(parts.shift() || ''), a = parts;
+  const setEv = (n, minR, extra) => { rm.ev = Object.assign({ n, minR, until: now + 60000 }, extra || {}); for (const w of rm.P.values()) msg(w, n + '! 60s!'); };
+  const who = q => [...rm.P.values()].map(w => w.p).find(x => norm(x.name) === norm(q));
+  const stu = () => { // "nome [mutação 0-3] [qtd]"
+    const t = [...a], nums = [];
+    while (t.length > 1 && /^\d+$/.test(t[t.length - 1])) nums.unshift(+t.pop());
+    const q = norm(t.join('')), i = S.findIndex(x => norm(x[1]) === q) >= 0 ? S.findIndex(x => norm(x[1]) === q) : S.findIndex(x => norm(x[1]).includes(q));
+    return i < 0 ? null : { k: i + 100 * Math.min(3, nums[0] || 0), n: Math.min(20, nums[1] || 1) };
+  };
+  if (c === 'ajuda' || c === 'help') {
+    sys(ws, '/fly (Shift sobe, C desce) • /evento chuva|oswaldo|epica|sorte • /abuse • /limpar • /anuncio texto');
+    return sys(ws, '/dinheiro N [nick] • /spawn nome [mut0-3] [qtd] (esteira) • /dar nome [mut] [qtd] (sua base) • /tp nick');
+  }
+  if (c === 'fly') { p.fly = !p.fly; if (!p.fly) p.y = 0; send(ws, { t: 'fly', on: p.fly }); return sys(ws, p.fly ? '🕊️ Voo ligado! Shift sobe, C desce.' : 'Voo desligado.'); }
+  if (c === 'evento') {
+    const e = { chuva: ['🌧️ CHUVA DE LENDÁRIOS', 3], oswaldo: ['👑 DIA DO OSWALDO', 5], epica: ['🔥 ESTEIRA ÉPICA', 2] }[norm(a[0] || '')];
+    if (e) return setEv(e[0], e[1]);
+    if (norm(a[0] || '') === 'sorte') { rm.luckUntil = now + 60000; return setEv('🍀 SORTE GERAL', 0); }
+    return sys(ws, 'Use: /evento chuva | oswaldo | epica | sorte');
+  }
+  if (c === 'abuse' || c === 'abuso') { rm.luckUntil = now + 60000; return setEv('💥 ADMIN ABUSE', 3, { abuse: true }); }
+  if (c === 'sorte') { rm.luckUntil = now + 300000; return sys(ws, '🍀 Sorte máxima por 5 minutos na sala!'); }
+  if (c === 'limpar') { rm.belt = []; return sys(ws, 'Esteira limpa.'); }
+  if (c === 'anuncio') {
+    const t = a.join(' ').slice(0, 100); if (!t) return sys(ws, 'Use: /anuncio texto');
+    for (const r of rooms) { toRoom(r, { t: 'chat', n: '📢 ANÚNCIO', s: 0, a: 1, m: t }); for (const w of r.P.values()) msg(w, '📢 ' + t); }
+    return;
+  }
+  if (c === 'dinheiro') {
+    const n = Math.floor(+a[0]); if (!isFinite(n)) return sys(ws, 'Use: /dinheiro N [nick]');
+    const t = a[1] ? who(a[1]) : p; if (!t) return sys(ws, 'Jogador não encontrado nesta sala.');
+    t.money = Math.max(0, Math.min(1e12, t.money + n)); syncAccount(t); return sys(ws, '💰 ' + t.name + ' agora tem $' + t.money);
+  }
+  if (c === 'spawn') {
+    const r = stu(); if (!r) return sys(ws, 'Aluno não encontrado. Use: /spawn nome [mut0-3] [qtd]');
+    for (let i = 0; i < r.n; i++) rm.belt.push({ id: rm.id++, k: r.k, x: Math.max(-40, Math.min(38, p.x)) + i * 1.5 });
+    return sys(ws, '✨ ' + r.n + 'x ' + nm(r.k) + ' na esteira!');
+  }
+  if (c === 'dar') {
+    const r = stu(), b = rm.B[p.slot]; if (!r) return sys(ws, 'Aluno não encontrado. Use: /dar nome [mut0-3] [qtd]');
+    let n = 0; for (; n < r.n; n++) { const i = free(b); if (i < 0) break; b.sl[i] = r.k; }
+    syncAccount(p); return sys(ws, '🎁 ' + n + 'x ' + nm(r.k) + ' na sua base' + (n < r.n ? ' (base cheia!)' : '!'));
+  }
+  if (c === 'tp') {
+    const t = who(a[0] || ''); if (!t) return sys(ws, 'Jogador não encontrado nesta sala.');
+    p.x = t.x + 2; p.z = t.z; send(ws, { t: 'tp', x: p.x, z: p.z }); return sys(ws, 'Teleportado para ' + t.name);
+  }
+  sys(ws, 'Comando desconhecido. Digite /ajuda');
+}
+
 // ===== UPGRADES DA BASE =====
 const UP = { s: [1e4, 25e3, 6e4, 15e5 / 10], l: [3e3, 6e3, 12e3, 24e3, 48e3], i: [2e3, 5e3, 12e3, 3e4, 75e3, 15e4] };
 const rebCost = a => 200000 * (a.reb + 1);
@@ -133,7 +201,7 @@ function sendMe(ws) {
   const p = ws.p; if (!p) return;
   const a = DB[p.userKey], now = Date.now(), ev = p.rm.ev;
   send(ws, {
-    t: 'me', up: a.up, reb: a.reb,
+    t: 'me', adm: isAdmin(p), up: a.up, reb: a.reb,
     cost: { s: UP.s[a.up.s] ?? null, l: UP.l[a.up.l] ?? null, i: UP.i[a.up.i] ?? null, luck: 15000, boots: 4000, reb: rebCost(a) },
     boots: Math.max(0, p.bootsUntil - now), luck: Math.max(0, p.rm.luckUntil - now),
     ev: ev && now < ev.until ? [ev.n, Math.ceil((ev.until - now) / 1000)] : null
@@ -236,7 +304,8 @@ wss.on('connection', ws => {
         sw: 0,
         fm: 0,
         padCd: 0,
-        bootsUntil: 0
+        bootsUntil: 0,
+        y: 0, fly: false
       };
       rm.B[sl] = {
         o: id,
@@ -260,6 +329,9 @@ wss.on('connection', ws => {
       p.x = Math.max(-48, Math.min(48, +m.x || 0));
       p.z = Math.max(-42, Math.min(42, +m.z || 0));
       p.r = +m.r || 0;
+      p.y = p.fly ? Math.max(0, Math.min(60, +m.y || 0)) : 0;
+    } else if (m.t === 'chat') {
+      chat(ws, m.m);
     } else if (m.t === 'up') {
       upgrade(ws, m.w);
     } else if (m.t === 'buy') {
@@ -371,7 +443,7 @@ setInterval(() => {
     }
     if (++rm.tk % 10 === 0) for (const w of rm.P.values()) sendMe(w);
     rm.sp -= 0.1;
-    if (rm.sp <= 0) { rm.sp = 5.5; rm.belt.push({ id: rm.id++, k: rand(rm), x: -42 }); }
+    if (rm.sp <= 0) { rm.sp = (rm.ev && rm.ev.abuse && now < rm.ev.until) ? 1.2 : 5.5; rm.belt.push({ id: rm.id++, k: rand(rm), x: -42 }); }
     rm.belt.forEach(b => b.x += 0.15);
     rm.belt = rm.belt.filter(b => b.x < 42);
     rm.heat = rm.heat.map(h => h * 0.99);
@@ -427,7 +499,7 @@ setInterval(() => {
       belt: rm.belt.map(b => [b.id, b.k, +b.x.toFixed(1), price(rm, b.k)]),
       P: [...rm.P.values()].map(w => {
         const p = w.p;
-        return [p.id, p.name, p.slot, +p.x.toFixed(1), +p.z.toFixed(1), +p.r.toFixed(2), Math.floor(p.money), p.carry ? p.carry.k : -1, p.stun > 0 ? 1 : 0, p.sw > 0 ? 1 : 0];
+        return [p.id, p.name, p.slot, +p.x.toFixed(1), +p.z.toFixed(1), +p.r.toFixed(2), Math.floor(p.money), p.carry ? p.carry.k : -1, p.stun > 0 ? 1 : 0, p.sw > 0 ? 1 : 0, +(p.y || 0).toFixed(1)];
       }),
       B: rm.B.map((b, s) => {
         const locked = now < b.lockUntil;
