@@ -6,12 +6,12 @@ const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 
 const app = express();
-app.use(express.static(__dirname));
+app.use(express.static(path.join(__dirname, 'public')));
 const srv = http.createServer(app);
 const wss = new WebSocketServer({ server: srv });
 
 // Banco de dados simples em arquivo JSON (persiste contas, dinheiro e alunos)
-const DB_FILE = path.join(__dirname, 'accounts.json');
+const DB_FILE = path.join(process.env.DATA_DIR || __dirname, 'accounts.json'); // no Render: DATA_DIR=/data (Disk)
 let DB = {};
 try {
   if (fs.existsSync(DB_FILE)) DB = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
@@ -21,7 +21,14 @@ try {
 const saveDB = () => {
   try { fs.writeFileSync(DB_FILE, JSON.stringify(DB, null, 2)); } catch (e) {}
 };
-const hashPass = (p) => crypto.createHash('sha256').update(String(p)).digest('hex');
+const sha = (p) => crypto.createHash('sha256').update(String(p)).digest('hex');
+const hashPass = (p) => { const sl = crypto.randomBytes(8).toString('hex'); return sl + ':' + crypto.scryptSync(String(p), sl, 32).toString('hex'); };
+const checkPass = (p, h) => { if (!h.includes(':')) return sha(p) === h; const [sl, x] = h.split(':'); return crypto.scryptSync(String(p), sl, 32).toString('hex') === x; };
+const ensure = (a) => {
+  a.up = a.up || { s: 0, l: 0, i: 0 }; a.reb = a.reb || 0;
+  if (!Array.isArray(a.slots)) a.slots = [];
+  while (a.slots.length < 12) a.slots.push(-1);
+};
 
 // Raridades: nome, preço compra, geração $/s, chance(%)
 const R = [
@@ -42,9 +49,12 @@ const S = [
   [5, 'Oswaldo AIN']
 ];
 
+const MU = [1, 2, 3, 5];
+const MN = ['', '🟡 Dourado ', '💎 Diamante ', '🌈 Arco-íris '];
+const nm = k => MN[(k / 100) | 0] + S[k % 100][1];
 const BX = [-30, -10, 10, 30];
 const bp = s => ({ x: BX[s % 4], z: s < 4 ? -28 : 28, s: s < 4 ? -1 : 1 });
-const sp = (s, i) => { const b = bp(s); return { x: b.x + ((i % 4) - 1.5) * 3.2, z: b.z + b.s * (i < 4 ? 3 : -1) }; };
+const sp = (s, i) => { const b = bp(s); return { x: b.x + ((i % 4) - 1.5) * 3.2, z: b.z + b.s * (3 - 4 * ((i / 4) | 0)) }; };
 const pad = s => { const b = bp(s); return { x: b.x + 6.4, z: b.z - b.s * 3 }; };
 const lockPad = s => { const b = bp(s); return { x: b.x - 6.2, z: b.z - b.s * 4.5 }; };
 const inBase = (s, x, z) => { const b = bp(s); return Math.abs(x - b.x) < 8 && Math.abs(z - b.z) < 6.5; };
@@ -53,7 +63,7 @@ const WALK_DURATION = 9000;
 const LOCK_DURATION = 30000;
 const LOCK_COOLDOWN = 15000;
 
-const nb = () => ({ o: null, sl: Array(8).fill(-1), pend: 0, lockUntil: 0, cdUntil: 0 });
+const nb = () => ({ o: null, sl: Array(12).fill(-1), pend: 0, lockUntil: 0, cdUntil: 0 });
 const rooms = [1, 2, 3, 4, 5, 6].map(i => ({
   n: 'Servidor ' + i,
   P: new Map(),
@@ -61,6 +71,7 @@ const rooms = [1, 2, 3, 4, 5, 6].map(i => ({
   id: 1,
   sp: 0,
   heat: [0, 0, 0, 0, 0, 0],
+  luckUntil: 0, ev: null, evNext: Date.now() + 120000, tk: 0,
   B: Array.from({ length: 8 }, nb),
   W: []
 }));
@@ -69,14 +80,18 @@ let nid = 1;
 const send = (ws, o) => { if (ws.readyState === 1) ws.send(JSON.stringify(o)); };
 const msg = (ws, t) => send(ws, { t: 'msg', m: t });
 const rl = () => rooms.map(r => [r.n, r.P.size]);
-const free = b => b.sl.indexOf(-1);
-const price = (rm, k) => Math.round(R[S[k][0]].p * (1 + rm.heat[S[k][0]]));
-const sellPrice = (k) => Math.round(R[S[k][0]].p * 0.5);
-const rand = () => {
-  let t = Math.random() * 100, r = 0;
-  for (; r < 5 && t > R[r].w; r++) t -= R[r].w;
+const free = b => b.sl.findIndex((v, i) => v === -1 && i < (b.cap || 8));
+const price = (rm, k) => Math.round(R[S[k % 100][0]].p * MU[(k / 100) | 0] * (1 + rm.heat[S[k % 100][0]]));
+const sellPrice = (k) => Math.round(R[S[k % 100][0]].p * 0.5 * MU[(k / 100) | 0]);
+const rand = (rm) => {
+  const now = Date.now();
+  const roll = () => { let t = Math.random() * 100, r = 0; for (; r < 5 && t > R[r].w; r++) t -= R[r].w; return r; };
+  let r = roll();
+  if (now < rm.luckUntil) r = Math.max(r, roll(), roll());
+  if (rm.ev && now < rm.ev.until && Math.random() < 0.5) r = Math.max(r, rm.ev.minR);
   const c = S.map((s, i) => [s[0], i]).filter(a => a[0] === r);
-  return c[Math.random() * c.length | 0][1];
+  const q = Math.random() * 100, mu = q < 1 ? 3 : q < 4 ? 2 : q < 14 ? 1 : 0;
+  return c[Math.random() * c.length | 0][1] + 100 * mu;
 };
 const byslot = (rm, s) => [...rm.P.values()].find(w => w.p.slot === s);
 
@@ -102,9 +117,51 @@ function getLeaderboard() {
     for (const ws of rm.P.values()) syncAccount(ws.p);
   }
   return Object.values(DB)
-    .map(acc => ({ name: acc.name, money: Math.floor(acc.money || 0) }))
+    .map(acc => ({ name: acc.name, reb: acc.reb || 0, money: Math.floor(acc.money || 0) }))
     .sort((a, b) => b.money - a.money)
     .slice(0, 10);
+}
+
+// ===== UPGRADES DA BASE =====
+const UP = { s: [1e4, 25e3, 6e4, 15e5 / 10], l: [3e3, 6e3, 12e3, 24e3, 48e3], i: [2e3, 5e3, 12e3, 3e4, 75e3, 15e4] };
+const rebCost = a => 200000 * (a.reb + 1);
+function applyUp(p, b) {
+  const a = DB[p.userKey];
+  b.cap = 8 + a.up.s; b.ld = a.up.l * 10000; b.mul = (1 + 0.25 * a.up.i) * (1 + 0.5 * a.reb);
+}
+function sendMe(ws) {
+  const p = ws.p; if (!p) return;
+  const a = DB[p.userKey], now = Date.now(), ev = p.rm.ev;
+  send(ws, {
+    t: 'me', up: a.up, reb: a.reb,
+    cost: { s: UP.s[a.up.s] ?? null, l: UP.l[a.up.l] ?? null, i: UP.i[a.up.i] ?? null, luck: 15000, boots: 4000, reb: rebCost(a) },
+    boots: Math.max(0, p.bootsUntil - now), luck: Math.max(0, p.rm.luckUntil - now),
+    ev: ev && now < ev.until ? [ev.n, Math.ceil((ev.until - now) / 1000)] : null
+  });
+}
+function upgrade(ws, w) {
+  const p = ws.p, a = DB[p.userKey], rm = p.rm, b = rm.B[p.slot], now = Date.now();
+  if (p.stun > 0) return;
+  const pay = c => { if (p.money < c) { msg(ws, 'Dinheiro insuficiente! Precisa de $' + c); return false; } p.money -= c; return true; };
+  if (w === 's' || w === 'l' || w === 'i') {
+    const c = UP[w][a.up[w]];
+    if (c == null) return msg(ws, 'Esse upgrade já está no máximo!');
+    if (!pay(c)) return;
+    a.up[w]++; applyUp(p, b); msg(ws, '✅ Upgrade comprado!');
+  } else if (w === 'luck') {
+    if (!pay(15000)) return;
+    rm.luckUntil = now + 60000;
+    for (const c of rm.P.values()) msg(c, '🍀 ' + p.name + ' usou Poção de Sorte! 60s de sorte!');
+  } else if (w === 'boots') {
+    if (!pay(4000)) return;
+    p.bootsUntil = now + 45000; msg(ws, '👟 Botas velozes por 45s!');
+  } else if (w === 'reb') {
+    if (p.money < rebCost(a)) return msg(ws, 'Precisa de $' + rebCost(a) + ' para renascer!');
+    a.reb++; p.money = 250; b.sl = Array(12).fill(-1); b.pend = 0;
+    rm.W = rm.W.filter(x => x.s !== p.slot); applyUp(p, b);
+    msg(ws, '🔁 RENASCEU! Renda permanente x' + (1 + 0.5 * a.reb));
+  } else return;
+  syncAccount(p); saveDB(); sendMe(ws);
 }
 
 wss.on('connection', ws => {
@@ -130,13 +187,13 @@ wss.on('connection', ws => {
       const key = rawName.toLowerCase();
       if (m.mode === 'register') {
         if (DB[key]) return send(ws, { t: 'authErr', m: 'Esse nick já existe! Clique em Entrar.' });
-        DB[key] = { name: rawName, pass: hashPass(pass), money: 250, slots: Array(8).fill(-1) };
+        DB[key] = { name: rawName, pass: hashPass(pass), money: 250, slots: Array(12).fill(-1) };
         saveDB();
         ws.accKey = key;
         return send(ws, { t: 'authOk', name: rawName, money: DB[key].money });
       } else {
         const acc = DB[key];
-        if (!acc || acc.pass !== hashPass(pass)) {
+        if (!acc || !checkPass(pass, acc.pass)) {
           return send(ws, { t: 'authErr', m: 'Nick ou senha incorretos!' });
         }
         // Evita login duplicado simultâneo
@@ -147,6 +204,7 @@ wss.on('connection', ws => {
             }
           }
         }
+        if (!acc.pass.includes(':')) { acc.pass = hashPass(pass); saveDB(); }
         ws.accKey = key;
         return send(ws, { t: 'authOk', name: acc.name, money: acc.money });
       }
@@ -160,7 +218,7 @@ wss.on('connection', ws => {
       const sl = rm.B.findIndex(b => b.o == null);
       if (sl < 0) return msg(ws, 'Servidor cheio!');
 
-      const acc = DB[ws.accKey];
+      const acc = DB[ws.accKey]; ensure(acc);
       const b = bp(sl), id = nid++;
       ws.p = {
         id,
@@ -177,17 +235,21 @@ wss.on('connection', ws => {
         hit: 0,
         sw: 0,
         fm: 0,
-        padCd: 0
+        padCd: 0,
+        bootsUntil: 0
       };
       rm.B[sl] = {
         o: id,
-        sl: Array.isArray(acc.slots) && acc.slots.length === 8 ? [...acc.slots] : Array(8).fill(-1),
+        sl: [...acc.slots],
+        cap: 8 + acc.up.s,
         pend: 0,
         lockUntil: 0,
         cdUntil: 0
       };
+      applyUp(ws.p, rm.B[sl]);
       rm.P.set(id, ws);
-      return send(ws, { t: 'joined', id, slot: sl, x: ws.p.x, z: ws.p.z });
+      send(ws, { t: 'joined', id, slot: sl, x: ws.p.x, z: ws.p.z });
+      return sendMe(ws);
     }
 
     if (!p) return;
@@ -198,6 +260,8 @@ wss.on('connection', ws => {
       p.x = Math.max(-48, Math.min(48, +m.x || 0));
       p.z = Math.max(-42, Math.min(42, +m.z || 0));
       p.r = +m.r || 0;
+    } else if (m.t === 'up') {
+      upgrade(ws, m.w);
     } else if (m.t === 'buy') {
       const it = rm.belt.find(b => b.id === m.id);
       if (!it || p.stun > 0) return;
@@ -207,37 +271,37 @@ wss.on('connection', ws => {
       const pr = price(rm, it.k);
       if (p.money < pr) return msg(ws, 'Dinheiro insuficiente! Precisa de $' + pr);
       p.money -= pr;
-      rm.heat[S[it.k][0]] += 0.15;
+      rm.heat[S[it.k%100][0]] += 0.15;
       rm.belt = rm.belt.filter(x => x !== it);
       b.sl[i] = -2;
       rm.W.push({ k: it.k, s: p.slot, i, t0: now, fx: it.x });
       syncAccount(p);
-      msg(ws, 'Comprou ' + S[it.k][1] + ' por $' + pr);
+      msg(ws, 'Comprou ' + nm(it.k) + ' por $' + pr);
     } else if (m.t === 'sell') {
       if (p.stun > 0) return;
       const b = rm.B[p.slot], idx = +m.idx;
-      if (idx < 0 || idx > 7 || b.sl[idx] < 0) return;
+      if (idx < 0 || idx > 11 || b.sl[idx] < 0) return;
       const a = sp(p.slot, idx);
       if (Math.hypot(p.x - a.x, p.z - a.z) > 4.2) return;
       const k = b.sl[idx], val = sellPrice(k);
       b.sl[idx] = -1;
       p.money += val;
       syncAccount(p);
-      msg(ws, 'Vendeu ' + S[k][1] + ' por +$' + val + '!');
+      msg(ws, 'Vendeu ' + nm(k) + ' por +$' + val + '!');
     } else if (m.t === 'lock') {
       const b = rm.B[p.slot];
       if (now < b.lockUntil) return msg(ws, 'Base já está trancada!');
       if (now < b.cdUntil) return msg(ws, 'Aguarde ' + Math.ceil((b.cdUntil - now) / 1000) + 's para trancar!');
-      b.lockUntil = now + LOCK_DURATION;
+      b.lockUntil = now + LOCK_DURATION + (b.ld || 0);
       b.cdUntil = b.lockUntil + LOCK_COOLDOWN;
-      msg(ws, '🔒 Base TRANCADA por 30 segundos!');
+      msg(ws, '🔒 Base TRANCADA!');
     } else if (m.t === 'act') {
       if (p.carry || p.stun > 0) return;
       for (let s = 0; s < 8; s++) {
         const b = rm.B[s];
         const locked = now < b.lockUntil;
         if (s === p.slot || b.o == null || locked) continue;
-        for (let i = 0; i < 8; i++) {
+        for (let i = 0; i < 12; i++) {
           if (b.sl[i] < 0) continue;
           const a = sp(s, i);
           if (Math.hypot(p.x - a.x, p.z - a.z) < 3.8) {
@@ -246,9 +310,9 @@ wss.on('connection', ws => {
             const victim = byslot(rm, s);
             if (victim) {
               syncAccount(victim.p);
-              msg(victim, '🚨 ' + p.name + ' roubou ' + S[p.carry.k][1] + '! Bata nele!');
+              msg(victim, '🚨 ' + p.name + ' roubou ' + nm(p.carry.k) + '! Bata nele!');
             }
-            msg(ws, 'Você roubou ' + S[p.carry.k][1] + '! Corra pra sua base!');
+            msg(ws, 'Você roubou ' + nm(p.carry.k) + '! Corra pra sua base!');
             return;
           }
         }
@@ -264,7 +328,7 @@ wss.on('connection', ws => {
           const b = rm.B[p.slot], i = free(b);
           if (i >= 0) b.sl[i] = q.carry.k;
           syncAccount(p);
-          msg(ws, 'Você recuperou ' + S[q.carry.k][1] + '!');
+          msg(ws, 'Você recuperou ' + nm(q.carry.k) + '!');
           msg(w, 'Levou uma bastonada! Aluno voltou.');
           q.carry = null;
           q.stun = 1.5;
@@ -299,13 +363,20 @@ setInterval(() => {
   const now = Date.now();
   for (const rm of rooms) {
     if (!rm.P.size) { rm.belt = []; continue; }
+    if (now > rm.evNext) {
+      const E = [['🌧️ CHUVA DE LENDÁRIOS', 3], ['👑 DIA DO OSWALDO', 5], ['🔥 ESTEIRA ÉPICA', 2]], e = E[Math.random() * 3 | 0];
+      rm.ev = { n: e[0], minR: e[1], until: now + 60000 };
+      rm.evNext = now + 180000 + Math.random() * 120000;
+      for (const w of rm.P.values()) msg(w, e[0] + '! 60s de raridades altas!');
+    }
+    if (++rm.tk % 10 === 0) for (const w of rm.P.values()) sendMe(w);
     rm.sp -= 0.1;
-    if (rm.sp <= 0) { rm.sp = 5.5; rm.belt.push({ id: rm.id++, k: rand(), x: -42 }); }
+    if (rm.sp <= 0) { rm.sp = 5.5; rm.belt.push({ id: rm.id++, k: rand(rm), x: -42 }); }
     rm.belt.forEach(b => b.x += 0.15);
     rm.belt = rm.belt.filter(b => b.x < 42);
     rm.heat = rm.heat.map(h => h * 0.99);
 
-    for (const b of rm.B) for (const k of b.sl) if (k >= 0) b.pend += R[S[k][0]].g * 0.1;
+    for (const b of rm.B) for (const k of b.sl) if (k >= 0) b.pend += R[S[k%100][0]].g * MU[(k / 100) | 0] * (b.mul || 1) * 0.1;
     rm.W = rm.W.filter(w => {
       if (now < w.t0 + WALK_DURATION) return true;
       rm.B[w.s].sl[w.i] = w.k;
@@ -330,9 +401,9 @@ setInterval(() => {
       if (Math.hypot(p.x - lp.x, p.z - lp.z) < 1.6 && now > p.padCd) {
         p.padCd = now + 1500;
         if (now >= b.lockUntil && now >= b.cdUntil) {
-          b.lockUntil = now + LOCK_DURATION;
+          b.lockUntil = now + LOCK_DURATION + (b.ld || 0);
           b.cdUntil = b.lockUntil + LOCK_COOLDOWN;
-          msg(ws, '🔒 Base TRANCADA por 30 segundos!');
+          msg(ws, '🔒 Base TRANCADA!');
         }
       }
 
@@ -342,7 +413,7 @@ setInterval(() => {
         if (i >= 0) {
           b.sl[i] = p.carry.k;
           syncAccount(p);
-          msg(ws, S[p.carry.k][1] + ' chegou na sua base! 🎉');
+          msg(ws, nm(p.carry.k) + ' chegou na sua base! 🎉');
           p.carry = null;
         } else if (now > p.fm) {
           p.fm = now + 2500;
@@ -361,7 +432,7 @@ setInterval(() => {
       B: rm.B.map((b, s) => {
         const locked = now < b.lockUntil;
         const rem = locked ? Math.ceil((b.lockUntil - now) / 1000) : (now < b.cdUntil ? Math.ceil((b.cdUntil - now) / 1000) : 0);
-        return [b.o, b.sl, Math.floor(b.pend), locked ? 1 : 0, rem, now < b.cdUntil ? 1 : 0];
+        return [b.o, b.sl, Math.floor(b.pend), locked ? 1 : 0, rem, now < b.cdUntil ? 1 : 0, +(b.mul || 1).toFixed(2), b.cap || 8];
       }),
       W: rm.W.map(w => {
         const a = sp(w.s, w.i), f = Math.min(1, (now - w.t0) / WALK_DURATION);
