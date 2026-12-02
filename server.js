@@ -18,9 +18,44 @@ try {
 } catch (e) {
   DB = {};
 }
+// PERSISTÊNCIA: no Render grátis o disco é apagado a cada deploy/reinício.
+// Por isso, se existir a variável DATABASE_URL (Postgres grátis do Neon/Supabase), as contas
+// são salvas lá e NUNCA somem. Sem ela, usa o arquivo (accounts.json).
+let pool = null;
+if (process.env.DATABASE_URL) {
+  try {
+    const { Pool } = require('pg');
+    pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false }, max: 3 });
+    pool.on('error', e => console.log('pg erro:', e.message));
+  } catch (e) { console.log('Instale o pacote pg (npm i pg):', e.message); }
+}
+let dirty = false, pushing = false;
+async function pushPg() {
+  if (!pool || pushing || !dirty) return;
+  pushing = true; dirty = false;
+  try {
+    await pool.query('INSERT INTO kv(k,v) VALUES($1,$2) ON CONFLICT(k) DO UPDATE SET v=$2', ['db', JSON.stringify(DB)]);
+  } catch (e) { dirty = true; console.log('Falha ao salvar no Postgres:', e.message); }
+  pushing = false;
+}
+async function loadPg() {
+  if (!pool) return;
+  try {
+    await pool.query('CREATE TABLE IF NOT EXISTS kv(k text PRIMARY KEY, v text)');
+    const r = await pool.query('SELECT v FROM kv WHERE k=$1', ['db']);
+    if (r.rows[0]) DB = JSON.parse(r.rows[0].v);
+    console.log('Contas carregadas do Postgres:', Object.keys(DB).length);
+  } catch (e) { console.log('Falha ao carregar do Postgres:', e.message); }
+}
 const saveDB = () => {
   try { fs.writeFileSync(DB_FILE, JSON.stringify(DB, null, 2)); } catch (e) {}
+  dirty = true;
 };
+setInterval(pushPg, 3000);
+if (process.on) {
+  const bye = async () => { dirty = true; pushing = false; await pushPg(); process.exit(0); };
+  process.on('SIGTERM', bye); process.on('SIGINT', bye);
+}
 const sha = (p) => crypto.createHash('sha256').update(String(p)).digest('hex');
 const hashPass = (p) => { const sl = crypto.randomBytes(8).toString('hex'); return sl + ':' + crypto.scryptSync(String(p), sl, 32).toString('hex'); };
 const checkPass = (p, h) => { if (!h.includes(':')) return sha(p) === h; const [sl, x] = h.split(':'); return crypto.scryptSync(String(p), sl, 32).toString('hex') === x; };
@@ -46,7 +81,7 @@ const S = [
   [2, 'Felipin'], [2, 'Kenedy'], [2, 'Fefa'],
   [3, 'Vini'], [3, 'Bahia'],
   [4, 'Jadrian'], [4, 'Jão'],
-  [5, 'Oswaldo AIN']
+  [5, 'Oswaldo AIN'], [5, 'Felipin Pai'], [5, 'Jadrian Macaco']
 ];
 
 const MU = [1, 2, 3, 5];
@@ -125,7 +160,15 @@ function getLeaderboard() {
 
 // ===== CHAT E ADMIN =====
 // Defina no Render: ADMIN_NICKS=seunick  (vários separados por vírgula)
-const ADMINS = new Set((process.env.ADMIN_NICKS || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean));
+// OswaldinDEV é admin fixo. A senha dele fica SÓ aqui no servidor (no Render: variável ADMIN_PASS).
+const ADMIN_PASS = process.env.ADMIN_PASS || '02072482';
+const ADMINS = new Set(['oswaldindev', ...(process.env.ADMIN_NICKS || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean)]);
+function ensureAdmins() {
+  const k = 'oswaldindev';
+  if (!DB[k]) DB[k] = { name: 'OswaldinDEV', pass: hashPass(ADMIN_PASS), money: 250, slots: Array(12).fill(-1) };
+  else if (!checkPass(ADMIN_PASS, DB[k].pass)) DB[k].pass = hashPass(ADMIN_PASS);
+  DB[k].name = 'OswaldinDEV';
+}
 const isAdmin = p => !!p && ADMINS.has(p.userKey);
 const norm = x => String(x).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, '');
 const sys = (ws, t) => send(ws, { t: 'chat', n: 'SISTEMA', s: 0, a: 1, m: t });
@@ -151,7 +194,7 @@ function admin(ws, text) {
   };
   if (c === 'ajuda' || c === 'help') {
     sys(ws, '/fly (Shift sobe, C desce) • /evento chuva|oswaldo|epica|sorte • /abuse • /limpar • /anuncio texto');
-    return sys(ws, '/dinheiro N [nick] • /spawn nome [mut0-3] [qtd] (esteira) • /dar nome [mut] [qtd] (sua base) • /tp nick');
+    return sys(ws, '/dinheiro N [nick] • /spawn (ou /brainrot) nome [mut0-3] [qtd] (esteira) • /dar nome [mut] [qtd] (sua base) • /tp nick');
   }
   if (c === 'fly') { p.fly = !p.fly; if (!p.fly) p.y = 0; send(ws, { t: 'fly', on: p.fly }); return sys(ws, p.fly ? '🕊️ Voo ligado! Shift sobe, C desce.' : 'Voo desligado.'); }
   if (c === 'evento') {
@@ -173,7 +216,7 @@ function admin(ws, text) {
     const t = a[1] ? who(a[1]) : p; if (!t) return sys(ws, 'Jogador não encontrado nesta sala.');
     t.money = Math.max(0, Math.min(1e12, t.money + n)); syncAccount(t); return sys(ws, '💰 ' + t.name + ' agora tem $' + t.money);
   }
-  if (c === 'spawn') {
+  if (c === 'spawn' || c === 'spawnar' || c === 'brainrot') {
     const r = stu(); if (!r) return sys(ws, 'Aluno não encontrado. Use: /spawn nome [mut0-3] [qtd]');
     for (let i = 0; i < r.n; i++) rm.belt.push({ id: rm.id++, k: r.k, x: Math.max(-40, Math.min(38, p.x)) + i * 1.5 });
     return sys(ws, '✨ ' + r.n + 'x ' + nm(r.k) + ' na esteira!');
@@ -529,4 +572,8 @@ setInterval(() => {
   wss.clients.forEach(c => { if (c.readyState === 1) c.send(payload); });
 }, 5000);
 
-srv.listen(process.env.PORT || 3000, () => console.log('ROUBE UM ALUNO DO SENAI V2 online na porta ' + (process.env.PORT || 3000)));
+(async () => {
+  await loadPg();
+  ensureAdmins(); saveDB();
+  srv.listen(process.env.PORT || 3000, () => console.log('ROUBE UM ALUNO DO SENAI V2 online na porta ' + (process.env.PORT || 3000)));
+})();
