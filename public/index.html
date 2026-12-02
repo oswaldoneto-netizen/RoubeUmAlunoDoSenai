@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ROUBE UM ALUNO DO SENAI V2</title>
+<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ROUBE UM ALUNO DO SENAI V2.1</title>
 <style>
 *{box-sizing:border-box}body{margin:0;overflow:hidden;font-family:'Segoe UI',system-ui,sans-serif;background:#0b1020;color:#fff;user-select:none}canvas{display:block}
 .ov{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:radial-gradient(circle at top,#1565c0cc,#070b18f2);backdrop-filter:blur(5px);z-index:6;text-align:center;padding:12px}
@@ -165,7 +165,9 @@ const LB=[
   ['Bahia',3,{h:1.3,w:1.2,s:'#5a3825',hr:'#111',st:'b',sh:'#fff',pn:'#fff',ex:'apron'}],
   ['Jadrian',4,{h:1,w:1.5,s:'#f1c9a5',hr:'#111',st:'c',sh:'#7e57c2',pn:'#222'}],
   ['Jão',4,{h:1,s:'#8d5a3b',hr:'#111',st:'s',sh:'#ef6c00',pn:'#222',ex:'bike'}],
-  ['Oswaldo AIN',5,{h:1.1,s:'#f1c9a5',hr:'#111',st:'s',sh:'#ffd600',pn:'#ffd600',ex:'god'}]
+  ['Oswaldo AIN',5,{h:1.1,s:'#f1c9a5',hr:'#111',st:'s',sh:'#ffd600',pn:'#ffd600',ex:'god'}],
+  ['Felipin Pai',5,{h:1.3,w:1.15,hd:1.35,s:'#f1c9a5',hr:'#111',st:'s',sh:'#ff6f00',pn:'#263238',ex:'dad'}],
+  ['Jadrian Macaco',5,{h:1.05,w:1.4,s:'#8d5a3b',hr:'#5d4037',st:'b',sh:'#7e57c2',pn:'#4e342e',ex:'monkey'}]
 ];
 const L=new Proxy(LB,{get:(t,k)=>(typeof k==='string'&&/^\d+$/.test(k)&&+k>=100)?t[k%100]:t[k]});
 const MUv=[1,2,3,5],MN=['','🟡 ','💎 ','🌈 '],MC=[0,0xffd600,0x80deea,0xff4081],MUL=[0,{sh:'#ffd600',pn:'#ff8f00',hr:'#ffd600'},{sh:'#80deea',pn:'#00acc1'},{sh:'#ff4081',pn:'#7c4dff',hr:'#00e5ff'}];
@@ -226,6 +228,36 @@ const belt=new THREE.Mesh(new THREE.BoxGeometry(90,.36,4.2),new THREE.MeshStanda
 belt.position.y=.18;belt.receiveShadow=true;scene.add(belt);
 box(90,.46,.25,0x90a4ae,0,.23,2.2,true,.3);
 box(90,.46,.25,0x90a4ae,0,.23,-2.2,true,.3);
+
+// DECORAÇÃO: árvores, postes de luz e nuvens (visual novo)
+(function(){
+  const trunkM=new THREE.MeshStandardMaterial({color:0x6d4c41,roughness:.9});
+  const leafM=[0x2e7d32,0x388e3c,0x43a047].map(c=>new THREE.MeshStandardMaterial({color:c,roughness:.85,flatShading:true}));
+  function tree(x,z,k){
+    const g=new THREE.Group(),sc=.9+((x*7+z*3)%5+5)%5*.12;
+    const tr=new THREE.Mesh(new THREE.CylinderGeometry(.35,.5,3,7),trunkM);tr.position.y=1.5;tr.castShadow=true;g.add(tr);
+    for(let i=0;i<3;i++){const c=new THREE.Mesh(new THREE.ConeGeometry(2.6-i*.7,2.6,8),leafM[(k+i)%3]);c.position.y=3.6+i*1.5;c.castShadow=true;g.add(c)}
+    g.scale.setScalar(sc);g.position.set(x,0,z);scene.add(g);
+  }
+  let k=0;
+  for(let x=-66;x<=66;x+=7){tree(x+((k*3)%4),-47-(k%3)*2.5,k++);tree(x+((k*5)%4),47+(k%3)*2.5,k++)}
+  for(let z=-36;z<=36;z+=9){tree(-60-(k%3)*2,z,k++);tree(60+(k%3)*2,z,k++)}
+  const poleM=new THREE.MeshStandardMaterial({color:0x37474f,metalness:.4,roughness:.5});
+  const lampM=new THREE.MeshBasicMaterial({color:0xfff3b0});
+  for(const x of[-40,-20,0,20,40])for(const z of[-6.4,6.4]){
+    const p=new THREE.Mesh(new THREE.CylinderGeometry(.09,.12,3.4,8),poleM);p.position.set(x,1.7,z);p.castShadow=true;scene.add(p);
+    const l=new THREE.Mesh(new THREE.SphereGeometry(.26,10,8),lampM);l.position.set(x,3.5,z);scene.add(l);
+  }
+  const cm=new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:.92,fog:false});
+  const clouds=[];
+  for(let i=0;i<9;i++){
+    const g=new THREE.Group();
+    for(let j=0;j<5;j++){const b=new THREE.Mesh(new THREE.SphereGeometry(3+Math.random()*3,10,8),cm);b.position.set(j*3.6-7,Math.random()*1.8,Math.random()*3);b.scale.y=.55;g.add(b)}
+    g.position.set(-110+i*28,38+Math.random()*16,-70+Math.random()*140);g.userData.v=.6+Math.random()*.8;scene.add(g);clouds.push(g);
+  }
+  let last=performance.now();
+  (function drift(t){const dt=Math.min(.1,(t-last)/1000);last=t;for(const c of clouds){c.position.x+=c.userData.v*dt*3;if(c.position.x>130)c.position.x=-130}requestAnimationFrame(drift)})(last);
+})();
 
 // CAVERNAS NA ENTRADA E SAÍDA
 function buildCave(xPos,dir){
@@ -344,6 +376,9 @@ function mk(l){
   add(Sp(.34*hd),l.s,0,0,0,head);
   add(Sp(.055,8,8),'#111',-.12*hd,.04,.31*hd,head);add(Sp(.055,8,8),'#111',.12*hd,.04,.31*hd,head);
   add(B(.11*hd,.03,.04),l.hr,-.12*hd,.12,.32*hd,head);add(B(.11*hd,.03,.04),l.hr,.12*hd,.12,.32*hd,head);
+  add(Sp(.02,6,6),'#fff',-.105*hd,.06,.355*hd,head);add(Sp(.02,6,6),'#fff',.135*hd,.06,.355*hd,head);
+  add(Sp(.05,8,6),'#ff8a80',-.2*hd,-.07,.27*hd,head).scale.set(1,.6,.4);add(Sp(.05,8,6),'#ff8a80',.2*hd,-.07,.27*hd,head).scale.set(1,.6,.4);
+  add(B(.12*hd,.022,.03),'#7a2e2e',0,-.14*hd,.325*hd,head);
 
   if(l.st==='d'){
     add(Sp(.36,14,8,0,6.3,0,1.3),l.hr,0,.02,-.02,head);
@@ -358,7 +393,32 @@ function mk(l){
     for(const z of[-.8,.8]){const t=new THREE.Mesh(new THREE.TorusGeometry(.5,.06,8,18),mat('#222',.4));t.rotation.y=Math.PI/2;t.position.set(0,.5,z);g.add(t)}
     add(B(.08,.08,1.6),'#d50000',0,.7,0,g);add(B(.08,.5,.08),'#d50000',0,.95,-.2,g);
   }
-  if(l.ex==='god'){
+  if(l.ex==='dad'){
+    // barba + bebê no colo
+    add(Sp(.365*hd,14,8,0,6.3,2.0,.95),'#1a1a1a',0,0,0,head);
+    const baby=new THREE.Group();baby.position.set(0,1.05,.46);baby.rotation.x=-.25;body.add(baby);
+    add(B(.4,.46,.24),'#ffeb3b',0,0,0,baby);add(B(.42,.12,.26),'#fff59d',0,.18,.01,baby);
+    add(Sp(.19,12,10),'#f6d5b5',0,.37,.03,baby);add(Sp(.2,12,8,0,6.3,0,1.25),'#ff80ab',0,.39,.02,baby);
+    add(Sp(.03,6,6),'#111',-.07,.38,.2,baby);add(Sp(.03,6,6),'#111',.07,.38,.2,baby);
+    add(Sp(.04,6,6),'#ff8a80',-.12,.32,.18,baby);add(Sp(.04,6,6),'#ff8a80',.12,.32,.18,baby);
+    add(Sp(.07,8,6),'#f6d5b5',-.24,.1,.06,baby);add(Sp(.07,8,6),'#f6d5b5',.24,.1,.06,baby);
+    armL.rotation.x=-.9;armR.rotation.x=-.9;g.userData.hold=1;
+  }
+  if(l.ex==='monkey'){
+    // orelhas, focinho e rabo de macaco
+    for(const sx of[-1,1]){add(Sp(.15*hd,10,8),l.s,sx*.36*hd,.03,0,head);add(Sp(.09*hd,8,6),'#d7a97c',sx*.4*hd,.03,.03,head)}
+    add(Sp(.15,10,8),'#d7a97c',0,-.1,.23*hd,head);add(B(.1,.02,.02),'#4e2a2a',0,-.15,.375,head);
+    add(Sp(.025,6,6),'#3e2723',-.04,-.07,.38,head);add(Sp(.025,6,6),'#3e2723',.04,-.07,.38,head);
+    for(let i=0;i<7;i++){add(Sp(.075-i*.003,8,6),l.hr,0,.75+i*.12,-.3-Math.sin(i*.55)*.28,body)}
+    add(Sp(.1,8,6),'#ffd600',0,1.58,-.58,body);
+  }
+  if(l.ex==='god'||l.ex==='dad'||l.ex==='monkey'){
+    // anel dourado + faíscas girando (todos os ALUNO GOD)
+    const t=new THREE.Mesh(new THREE.TorusGeometry(.38,.055,10,24),new THREE.MeshBasicMaterial({color:0xffd600}));
+    t.rotation.x=Math.PI/2;t.position.y=.72;head.add(t);g.userData.halo=t;
+    for(let i=0;i<4;i++){const a=i*Math.PI/2,sp2=new THREE.Mesh(new THREE.OctahedronGeometry(.06,0),new THREE.MeshBasicMaterial({color:0xfff59d}));sp2.position.set(Math.cos(a)*.62,Math.sin(a)*.62,0);t.add(sp2)}
+  }
+  if(false){
     const t=new THREE.Mesh(new THREE.TorusGeometry(.38,.055,10,24),new THREE.MeshBasicMaterial({color:0xffd600}));
     t.rotation.x=Math.PI/2;t.position.y=.72;head.add(t);g.userData.halo=t;
   }
